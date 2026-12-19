@@ -8,6 +8,15 @@ Add an entry under a new `## [x.y.z]` heading **before** cutting a release — t
 publishes that section as the GitHub Release notes, and `make release` refuses to tag a version with
 no changelog entry.
 
+## [0.3.0] - 2026-12-19
+
+### Added
+- The country pill can be tucked out of the way: tap the **›** beside it to collapse it into a small
+  tab at the right edge of the screen, and tap the tab to bring it back. The choice is remembered on
+  each device separately.
+- The pill hides while you're typing into a text field on the page, so it no longer covers controls
+  next to the input, such as the AI Mode submit button on mobile.
+
 ## [0.2.0] - 2026-08-06
 
 ### Added

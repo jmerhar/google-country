@@ -32,6 +32,29 @@ async function patchState(patch: Partial<State>): Promise<void> {
   await chrome.storage.sync.set(patch);
 }
 
+/**
+ * Per-device presentation preferences for the pill. Kept in `chrome.storage.local` rather than in the
+ * synced {@link State}: whether the pill gets in the way depends on the screen it's shown on, so
+ * collapsing it on a phone shouldn't collapse it on the desktop too.
+ */
+export interface UiPrefs {
+  /** The pill is tucked into a slim tab at the screen edge instead of shown in full. */
+  collapsed: boolean;
+}
+
+/** Defaults for {@link UiPrefs}, used before anything is stored and to fill partial reads. */
+export function defaultUiPrefs(): UiPrefs {
+  return { collapsed: false };
+}
+
+async function getUiPrefs(): Promise<UiPrefs> {
+  return (await chrome.storage.local.get(defaultUiPrefs())) as UiPrefs;
+}
+
+async function patchUiPrefs(patch: Partial<UiPrefs>): Promise<void> {
+  await chrome.storage.local.set(patch);
+}
+
 /* ------------------------------- behaviour ------------------------------- */
 
 /**
@@ -135,6 +158,99 @@ export function applyAdHiding(hide: boolean, doc: Document = document): number {
   return ads.length;
 }
 
+/* --------------------------------- typing -------------------------------- */
+
+/** Class that hides the whole widget while the user is typing into one of the page's text fields. */
+const TYPING_CLASS = "gco-typing";
+
+/** `<input>` types that take no typed text, so focusing them never brings up a keyboard. */
+const NON_TEXT_INPUT_TYPES = new Set([
+  "button", "checkbox", "color", "file", "hidden", "image", "radio", "range", "reset", "submit",
+]);
+
+/** Whether `el` accepts typed text: a textarea, a text-like input, or an editable element. */
+export function isTextEntry(el: Element | null): boolean {
+  if (!el) return false;
+  if (el instanceof HTMLTextAreaElement) return true;
+  if (el instanceof HTMLInputElement) return !NON_TEXT_INPUT_TYPES.has(el.type);
+  return el.closest('[contenteditable]:not([contenteditable="false"])') != null;
+}
+
+/** The focused element, following focus into open shadow roots rather than stopping at their host. */
+function deepActiveElement(doc: Document): Element | null {
+  let el = doc.activeElement;
+  while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement;
+  return el;
+}
+
+/**
+ * Hide the widget while a text field on the page has focus, and show it again otherwise. On mobile
+ * the fixed pill sits where Google places controls next to its input (AI Mode's submit button, for
+ * one), and those only matter while typing. Focus inside the widget itself (its country filter)
+ * never hides it.
+ */
+export function syncTyping(doc: Document = document): void {
+  const root = doc.getElementById(ROOT_ID);
+  if (root) root.classList.toggle(TYPING_CLASS, isTyping(doc, root));
+}
+
+/** Whether a page text field outside the widget `root` has focus. */
+function isTyping(doc: Document, root: HTMLElement): boolean {
+  const el = deepActiveElement(doc);
+  return isTextEntry(el) && !root.contains(el);
+}
+
+/**
+ * Keep {@link syncTyping} current as focus moves. Installed once per page against the document, and
+ * it looks the root up by id, so it keeps working across re-mounts. Returns a function that removes
+ * the listeners.
+ *
+ * Hiding is immediate, but showing waits until any tap or click in progress has finished. Tapping a
+ * control under the hidden pill moves focus out of the text field during `mousedown`; if the pill
+ * came back then, Chrome's re-hit-test would send the `mouseup` to the pill and the click would never
+ * reach the control. A touch tap dispatches `mousedown`, `mouseup` and `click` in one task, so a
+ * zero-delay timer runs after it; a mouse button can be held across tasks, so the reveal also waits
+ * for the pointer to be released.
+ */
+export function watchTyping(doc: Document = document): () => void {
+  let pointerDown = false;
+  let revealPending = false;
+  // The pointer state is checked again when the timer fires: a press can begin after the reveal was
+  // scheduled, and showing the widget then would put it under that press.
+  const reveal = () =>
+    setTimeout(() => {
+      if (pointerDown) revealPending = true;
+      else syncTyping(doc);
+    }, 0);
+  const onFocusChange = () => {
+    const root = doc.getElementById(ROOT_ID);
+    if (!root) return;
+    if (isTyping(doc, root)) syncTyping(doc);
+    else reveal();
+  };
+  const onPointerDown = () => {
+    pointerDown = true;
+  };
+  const onPointerUp = () => {
+    pointerDown = false;
+    if (revealPending) {
+      revealPending = false;
+      reveal();
+    }
+  };
+  const listeners: [string, () => void][] = [
+    ["focusin", onFocusChange],
+    ["focusout", onFocusChange],
+    ["pointerdown", onPointerDown],
+    ["pointerup", onPointerUp],
+    ["pointercancel", onPointerUp],
+  ];
+  for (const [type, fn] of listeners) doc.addEventListener(type, fn, { capture: true });
+  return () => {
+    for (const [type, fn] of listeners) doc.removeEventListener(type, fn, { capture: true });
+  };
+}
+
 /* --------------------------------- view ---------------------------------- */
 
 type Attrs = Record<string, string>;
@@ -210,8 +326,12 @@ function pillFace(state: State): { flag: string; label: string } {
 /**
  * Build the pill + panel and wire all interactions. The returned element is the self-contained root
  * that gets injected into the page.
+ *
+ * Beside the pill sits a collapse button that tucks the widget into a slim tab at the screen edge,
+ * for when the pill covers part of the page; tapping the tab restores it. `prefs` is updated in
+ * place and persisted, so a re-mount after a Google re-render keeps the current choice.
  */
-export function buildWidget(state: State): HTMLElement {
+export function buildWidget(state: State, prefs: UiPrefs = defaultUiPrefs()): HTMLElement {
   const root = h("div", { id: ROOT_ID, class: "gco-root" });
 
   const face = pillFace(state);
@@ -249,7 +369,30 @@ export function buildWidget(state: State): HTMLElement {
   });
 
   panel.append(filter, list, h("div", { class: "gco-toggles" }, strictWrap, adsWrap));
-  root.append(pill, panel);
+
+  const collapseBtn = h(
+    "button",
+    {
+      class: "gco-collapse",
+      type: "button",
+      "aria-label": "Hide the country button",
+      title: "Hide (tap the tab at the edge to bring it back)",
+    },
+    "›",
+  );
+  const tab = h(
+    "button",
+    {
+      class: "gco-tab",
+      type: "button",
+      "aria-label": `Show the country button (${face.label})`,
+      title: `Country: ${face.label}`,
+    },
+    h("span", { class: "gco-caret" }, "‹"),
+    h("span", { class: "gco-flag" }, face.flag),
+  );
+  root.append(pill, collapseBtn, tab, panel);
+  root.classList.toggle("gco-collapsed", prefs.collapsed);
 
   renderList(list, state, "");
 
@@ -270,6 +413,15 @@ export function buildWidget(state: State): HTMLElement {
   };
 
   pill.addEventListener("click", () => open(panel.hasAttribute("hidden")));
+
+  const setCollapsed = (collapsed: boolean) => {
+    if (collapsed) open(false);
+    prefs.collapsed = collapsed;
+    root.classList.toggle("gco-collapsed", collapsed);
+    void patchUiPrefs({ collapsed });
+  };
+  collapseBtn.addEventListener("click", () => setCollapsed(true));
+  tab.addEventListener("click", () => setCollapsed(false));
   panel.addEventListener("keydown", (e) => {
     if ((e as KeyboardEvent).key === "Escape") open(false);
   });
@@ -316,12 +468,17 @@ export function detectDark(doc: Document = document): boolean {
  * rather than splicing into Google's results header: the header's markup is unstable and injecting
  * into it reflows/breaks the layout, whereas a fixed pill is reliable across desktop and mobile.
  */
-export function mount(state: State, doc: Document = document): HTMLElement {
+export function mount(
+  state: State,
+  doc: Document = document,
+  prefs: UiPrefs = defaultUiPrefs(),
+): HTMLElement {
   const existing = doc.getElementById(ROOT_ID);
   if (existing) return existing;
-  const root = buildWidget(state);
+  const root = buildWidget(state, prefs);
   root.classList.add("gco-fixed", detectDark(doc) ? "gco-dark" : "gco-light");
   (doc.body ?? doc.documentElement).appendChild(root);
+  syncTyping(doc); // a page field may already have focus (autofocus) before the widget appears
   return root;
 }
 
@@ -344,12 +501,14 @@ export async function runContentScript(): Promise<MutationObserver | undefined> 
   if (await enforceSticky()) return undefined; // a redirect is underway; the reloaded page will mount.
 
   const state = await getState();
+  const prefs = await getUiPrefs();
+  watchTyping();
   // Read ad-hiding from `state` live (never snapshot it): the panel toggle mutates state.hideAds in
   // place without a reload, and both the initial pass and the observer must honour the current value
   // so late-loaded ads track the toggle both ways — stop hiding once it's turned off, start once on.
   const tryMount = () => {
     if (document.body) {
-      mount(state);
+      mount(state, document, prefs);
       applyAdHiding(shouldHideAds(state)); // reconcile ads already present in the initial markup
     }
   };

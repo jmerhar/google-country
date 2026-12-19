@@ -7,6 +7,8 @@ type Listener = (...args: unknown[]) => void;
 
 export interface ChromeMock {
   store: Record<string, unknown>;
+  /** Backing store for `chrome.storage.local`, kept apart from the synced `store`. */
+  local: Record<string, unknown>;
   dnrCalls: unknown[];
   listeners: { changed: Listener[]; installed: Listener[]; startup: Listener[]; messages: Listener[] };
   chrome: typeof chrome;
@@ -15,6 +17,7 @@ export interface ChromeMock {
 /** Install a fake `chrome` on globalThis backed by an in-memory store; returns handles for assertions. */
 export function installChromeMock(initial: Record<string, unknown> = {}): ChromeMock {
   const store: Record<string, unknown> = { ...initial };
+  const local: Record<string, unknown> = {};
   const changed: Listener[] = [];
   const installed: Listener[] = [];
   const startup: Listener[] = [];
@@ -38,6 +41,14 @@ export function installChromeMock(initial: Record<string, unknown> = {}): Chrome
           for (const cb of changed) cb(changes, "sync");
         }),
       },
+      local: {
+        get: vi.fn(async (defaults: Record<string, unknown>) => {
+          const out: Record<string, unknown> = {};
+          for (const [k, v] of Object.entries(defaults ?? {})) out[k] = k in local ? local[k] : v;
+          return out;
+        }),
+        set: vi.fn(async (patch: Record<string, unknown>) => void Object.assign(local, patch)),
+      },
       onChanged: { addListener: (cb: Listener) => changed.push(cb) },
     },
     runtime: {
@@ -54,6 +65,7 @@ export function installChromeMock(initial: Record<string, unknown> = {}): Chrome
   (globalThis as unknown as { chrome: unknown }).chrome = fake;
   return {
     store,
+    local,
     dnrCalls,
     listeners: { changed, installed, startup, messages },
     chrome: fake as unknown as typeof chrome,

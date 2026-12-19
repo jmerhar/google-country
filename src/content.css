@@ -1,6 +1,7 @@
 /*
  * Styling for the injected country widget: a fixed pill anchored to the bottom-right of the results
- * page, with a panel that opens upward. The palette is driven by an explicit theme class
+ * page, with a panel that opens upward. A collapse button beside the pill tucks the widget into a
+ * slim tab at the right edge, and the whole widget hides while a page text field has focus. The palette is driven by an explicit theme class
  * (.gco-light / .gco-dark) set from the page's actual background — Google's dark mode is a site
  * setting independent of the OS prefers-color-scheme, so a media query would miss it. Custom
  * properties keep the two themes in one place.
@@ -35,7 +36,52 @@
   right: 16px;
   bottom: 16px;
   z-index: 2147483000;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
+.gco-root.gco-fixed.gco-collapsed { right: 0; }
+
+/* Hidden while the user types into one of the page's fields (see syncTyping in content-core.ts). */
+.gco-root.gco-typing { visibility: hidden; }
+
+.gco-collapse {
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: var(--gco-bg);
+  color: var(--gco-muted);
+  border: 1px solid var(--gco-border);
+  border-radius: 50%;
+  box-shadow: var(--gco-shadow);
+  font: inherit;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.gco-collapse:hover { background: var(--gco-hover); }
+
+/* The collapsed form: a half-pill flush against the right edge, showing the current flag. */
+.gco-tab {
+  display: none;
+  align-items: center;
+  gap: 2px;
+  padding: 6px 6px 6px 8px;
+  background: var(--gco-bg);
+  color: var(--gco-fg);
+  border: 1px solid var(--gco-border);
+  border-right: none;
+  border-radius: 999px 0 0 999px;
+  box-shadow: var(--gco-shadow);
+  font: inherit;
+  cursor: pointer;
+}
+.gco-tab:hover { background: var(--gco-hover); }
+.gco-tab .gco-caret { color: var(--gco-muted); font-size: 13px; }
+.gco-tab .gco-flag { font-size: 16px; min-width: 18px; }
+.gco-collapsed .gco-pill,
+.gco-collapsed .gco-collapse { display: none; }
+.gco-collapsed .gco-tab { display: inline-flex; }
 
 .gco-pill {
   display: inline-flex;
@@ -159,6 +205,8 @@
 /* Larger tap targets on touch/mobile (e.g. Kiwi on Android). */
 @media (pointer: coarse) {
   .gco-pill { padding: 11px 16px; }
+  .gco-collapse { width: 36px; height: 36px; }
+  .gco-tab { padding: 9px 8px 9px 10px; }
   .gco-choose, .gco-auto, .gco-star { padding: 12px 12px; }
   .gco-panel { width: 92vw; }
 }

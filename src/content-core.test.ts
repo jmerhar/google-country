@@ -7,12 +7,15 @@ import {
   detectDark,
   ensureLang,
   enforceSticky,
+  isTextEntry,
   mount,
   renderList,
   ROOT_ID,
   runContentScript,
   shouldHideAds,
+  syncTyping,
   toggleFavourite,
+  watchTyping,
 } from "./content-core";
 import { defaultState, type State } from "./shared";
 
@@ -246,6 +249,235 @@ describe("buildWidget", () => {
   });
 });
 
+describe("buildWidget collapsing", () => {
+  function makeWidget(prefs = { collapsed: false }) {
+    const root = buildWidget(state({ override: { code: "JP", strict: false } }), prefs);
+    document.body.append(root);
+    return {
+      root,
+      prefs,
+      collapse: root.querySelector<HTMLElement>(".gco-collapse")!,
+      tab: root.querySelector<HTMLElement>(".gco-tab")!,
+      pill: root.querySelector<HTMLElement>(".gco-pill")!,
+      panel: root.querySelector<HTMLElement>(".gco-panel")!,
+    };
+  }
+
+  it("starts expanded by default and collapsed when the preference says so", () => {
+    expect(makeWidget().root.classList.contains("gco-collapsed")).toBe(false);
+    document.body.innerHTML = "";
+    expect(makeWidget({ collapsed: true }).root.classList.contains("gco-collapsed")).toBe(true);
+  });
+
+  it("shows the current country's flag and name on the tab", () => {
+    const { tab } = makeWidget();
+    expect(tab.querySelector(".gco-flag")!.textContent).toBe("🇯🇵");
+    expect(tab.getAttribute("aria-label")).toContain("Japan");
+  });
+
+  it("collapses via the button, closing the panel and persisting the choice per device", async () => {
+    const { root, prefs, collapse, pill, panel } = makeWidget();
+    pill.click();
+    expect(panel.hasAttribute("hidden")).toBe(false);
+    collapse.click();
+    await tick();
+    expect(root.classList.contains("gco-collapsed")).toBe(true);
+    expect(panel.hasAttribute("hidden")).toBe(true);
+    expect(prefs.collapsed).toBe(true);
+    expect(mock.local.collapsed).toBe(true);
+    expect(mock.store.collapsed).toBeUndefined(); // never synced to other devices
+  });
+
+  it("expands again via the tab", async () => {
+    const { root, prefs, tab } = makeWidget({ collapsed: true });
+    tab.click();
+    await tick();
+    expect(root.classList.contains("gco-collapsed")).toBe(false);
+    expect(prefs.collapsed).toBe(false);
+    expect(mock.local.collapsed).toBe(false);
+  });
+});
+
+describe("isTextEntry", () => {
+  function el(html: string): Element {
+    document.body.innerHTML = html;
+    return document.body.querySelector("[data-t]")!;
+  }
+
+  it("accepts textareas, text-like inputs and editable content", () => {
+    expect(isTextEntry(el('<textarea data-t></textarea>'))).toBe(true);
+    expect(isTextEntry(el('<input data-t>'))).toBe(true);
+    expect(isTextEntry(el('<input data-t type="search">'))).toBe(true);
+    expect(isTextEntry(el('<div contenteditable="true"><p data-t></p></div>'))).toBe(true);
+    expect(isTextEntry(el('<div contenteditable data-t></div>'))).toBe(true);
+  });
+
+  it("rejects buttons, non-text inputs, non-editable content and nothing", () => {
+    expect(isTextEntry(el('<button data-t></button>'))).toBe(false);
+    expect(isTextEntry(el('<input data-t type="checkbox">'))).toBe(false);
+    expect(isTextEntry(el('<input data-t type="submit">'))).toBe(false);
+    expect(isTextEntry(el('<div contenteditable="false"><p data-t></p></div>'))).toBe(false);
+    expect(isTextEntry(el('<div data-t></div>'))).toBe(false);
+    expect(isTextEntry(null)).toBe(false);
+  });
+});
+
+describe("syncTyping / watchTyping", () => {
+  let unwatch: (() => void) | undefined;
+  afterEach(() => {
+    unwatch?.();
+    unwatch = undefined;
+  });
+  const typing = () => document.getElementById(ROOT_ID)!.classList.contains("gco-typing");
+
+  it("is a no-op before the widget is mounted", () => {
+    expect(() => syncTyping()).not.toThrow();
+  });
+
+  it("hides the widget while a page text field has focus and shows it again on blur", async () => {
+    document.body.innerHTML = '<textarea id="q"></textarea><button id="b"></button>';
+    unwatch = watchTyping();
+    mount(state());
+    expect(typing()).toBe(false);
+
+    document.getElementById("q")!.focus();
+    await tick();
+    expect(typing()).toBe(true);
+
+    document.getElementById("b")!.focus(); // focus moves to a non-text control
+    await tick();
+    expect(typing()).toBe(false);
+
+    document.getElementById("q")!.focus();
+    await tick();
+    (document.activeElement as HTMLElement).blur(); // focus leaves for nothing at all
+    await tick();
+    expect(typing()).toBe(false);
+
+    unwatch!(); // once stopped, focus changes no longer touch the widget
+    unwatch = undefined;
+    document.getElementById("q")!.focus();
+    await tick();
+    expect(typing()).toBe(false);
+  });
+
+  it("keeps the widget hidden until a tap that moved focus out of the field has finished", async () => {
+    document.body.innerHTML = '<textarea id="q"></textarea><button id="b"></button>';
+    unwatch = watchTyping();
+    mount(state());
+    document.getElementById("q")!.focus();
+    expect(typing()).toBe(true);
+
+    // A touch tap on a control: focus moves during mousedown, and mouseup/click follow in the same
+    // task, so the widget must still be hidden when they are dispatched.
+    document.getElementById("b")!.focus();
+    expect(typing()).toBe(true);
+    await tick();
+    expect(typing()).toBe(false);
+  });
+
+  it("waits for a held mouse button to be released before showing the widget", async () => {
+    document.body.innerHTML = '<textarea id="q"></textarea><button id="b"></button>';
+    unwatch = watchTyping();
+    mount(state());
+    document.getElementById("q")!.focus();
+
+    document.dispatchEvent(new Event("pointerdown"));
+    document.getElementById("b")!.focus();
+    await tick();
+    expect(typing()).toBe(true); // button still held
+
+    document.dispatchEvent(new Event("pointerup"));
+    expect(typing()).toBe(true); // click has not been dispatched yet
+    await tick();
+    expect(typing()).toBe(false);
+  });
+
+  it("does not show the widget under a press that began after the reveal was scheduled", async () => {
+    document.body.innerHTML = '<textarea id="q"></textarea><button id="b"></button>';
+    unwatch = watchTyping();
+    mount(state());
+    document.getElementById("q")!.focus();
+    document.getElementById("b")!.focus(); // schedules the reveal
+    document.dispatchEvent(new Event("pointerdown")); // a press starts before it fires
+    await tick();
+    expect(typing()).toBe(true);
+    document.dispatchEvent(new Event("pointerup"));
+    await tick();
+    expect(typing()).toBe(false);
+  });
+
+  it("stays hidden if focus returns to a text field before the deferred reveal runs", async () => {
+    document.body.innerHTML = '<textarea id="q"></textarea><input id="r">';
+    unwatch = watchTyping();
+    mount(state());
+    document.getElementById("q")!.focus();
+    document.dispatchEvent(new Event("pointerdown"));
+    (document.activeElement as HTMLElement).blur();
+    document.getElementById("r")!.focus();
+    document.dispatchEvent(new Event("pointercancel"));
+    await tick();
+    expect(typing()).toBe(true);
+  });
+
+  it("shows the widget once a press is cancelled, as when a tap turns into a scroll", async () => {
+    document.body.innerHTML = '<textarea id="q"></textarea><button id="b"></button>';
+    unwatch = watchTyping();
+    mount(state());
+    document.getElementById("q")!.focus();
+    document.dispatchEvent(new Event("pointerdown"));
+    document.getElementById("b")!.focus();
+    await tick();
+    expect(typing()).toBe(true);
+    document.dispatchEvent(new Event("pointercancel"));
+    await tick();
+    expect(typing()).toBe(false);
+  });
+
+  it("ignores focus changes before the widget is mounted", () => {
+    // jsdom reports a throwing listener as an error event on window rather than to the caller.
+    const errors: unknown[] = [];
+    const onError = (e: ErrorEvent) => {
+      e.preventDefault();
+      errors.push(e.error);
+    };
+    window.addEventListener("error", onError);
+    document.body.innerHTML = '<textarea id="q"></textarea>';
+    unwatch = watchTyping();
+    document.getElementById("q")!.focus();
+    document.dispatchEvent(new Event("pointerup")); // nothing pending: a no-op
+    window.removeEventListener("error", onError);
+    expect(errors).toEqual([]);
+  });
+
+  it("never hides for focus inside the widget's own country filter", async () => {
+    unwatch = watchTyping();
+    mount(state());
+    document.querySelector<HTMLElement>(`#${ROOT_ID} .gco-pill`)!.click(); // opening focuses the filter
+    await tick();
+    expect(document.activeElement).toBe(document.querySelector(`#${ROOT_ID} .gco-filter`));
+    expect(typing()).toBe(false);
+  });
+
+  it("follows focus into an open shadow root", () => {
+    const host = document.createElement("div");
+    document.body.append(host);
+    const input = document.createElement("input");
+    host.attachShadow({ mode: "open" }).append(input);
+    mount(state());
+    input.focus();
+    syncTyping();
+    expect(typing()).toBe(true);
+  });
+
+  it("hides at mount when a page field already has focus", () => {
+    document.body.innerHTML = '<input id="q">';
+    document.getElementById("q")!.focus();
+    mount(state());
+    expect(typing()).toBe(true);
+  });
+});
+
 describe("shouldHideAds", () => {
   it("hides only when the option is on and an override is active", () => {
     expect(shouldHideAds(state({ override: { code: "jp", strict: false }, hideAds: true }))).toBe(true);
@@ -319,6 +551,20 @@ describe("runContentScript", () => {
     if (observer) observers.push(observer);
     await tick();
     expect(document.getElementById(ROOT_ID)).toBeTruthy();
+  });
+
+  it("mounts collapsed when this device's stored preference says so, and keeps it on re-mount", async () => {
+    mock.local.collapsed = true;
+    const observer = await runContentScript();
+    if (observer) observers.push(observer);
+    await tick();
+    expect(document.getElementById(ROOT_ID)!.classList.contains("gco-collapsed")).toBe(true);
+
+    // Expand, then let Google drop the root: the re-mount must use the live choice, not the stored one.
+    document.querySelector<HTMLElement>(`#${ROOT_ID} .gco-tab`)!.click();
+    document.getElementById(ROOT_ID)!.remove();
+    await tick();
+    expect(document.getElementById(ROOT_ID)!.classList.contains("gco-collapsed")).toBe(false);
   });
 
   it("re-mounts if the widget root is removed (Google re-render)", async () => {

@@ -11,7 +11,7 @@ pin favourites to the top, and the choice sticks across searches until you chang
 
 ## What it does
 
-- Injects a small, native-looking country **pill** into the results header.
+- Injects a small, native-looking country **pill** in the bottom-right corner of the results page.
 - Picking a country reloads the search from that country and keeps the selection for every
   subsequent search (sticky) until you pick another or choose **Auto (my location)**.
 - **Favourites** (starred countries) are pinned above the full country list.
@@ -66,12 +66,16 @@ isn't available, the extension falls back to enforcing the sticky country in the
 
 ## Usage
 
-- Click the pill in the results header to open the panel.
+- Click the pill in the bottom-right corner to open the panel.
 - Type to filter, click a country to search from there, or click the ★ to (un)favourite it.
 - Tick **Strict** to also restrict results to that country's pages (`cr`).
 - Untick **Hide sponsored results while overriding** if you'd rather see Google's ads (they reflect
   your real location, not the overridden country).
 - Choose **Auto (my location)** to clear the override and return to your real location.
+- If the pill covers something on the page, tap the **›** beside it to tuck it into a small tab at
+  the right edge; tap the tab to bring it back. This is remembered per device. The pill also hides
+  by itself while you're typing into a text field on the page, such as the search box or the AI Mode
+  prompt.
 
 > Note: flag emoji don't render on Windows Chrome — you'll see the two-letter code instead.
 
